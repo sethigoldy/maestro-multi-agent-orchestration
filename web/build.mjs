@@ -1,7 +1,10 @@
 import * as esbuild from "esbuild";
 import { mkdirSync, copyFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const outdir = new URL("../maestro/web_dist/", import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows .pathname keeps a leading
+// "/C:/..." that fs cannot use.
+const outdir = fileURLToPath(new URL("../maestro/web_dist/", import.meta.url));
 mkdirSync(outdir, { recursive: true });
 await esbuild.build({
   entryPoints: ["src/main.jsx"],

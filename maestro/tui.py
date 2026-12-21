@@ -14,9 +14,7 @@ import os
 import select
 import signal
 import sys
-import termios
 import threading
-import tty
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -388,6 +386,14 @@ def run(
     if not is_tty():
         print("maestro dashboard needs an interactive terminal (tty)", file=sys.stderr)
         return 2
+    if os.name == "nt":
+        # select() on file descriptors and termios raw mode are POSIX-only;
+        # the web console is the Windows dashboard.
+        print(
+            f"maestro dashboard needs a POSIX terminal; on Windows open the web console at {url} instead",
+            file=sys.stderr,
+        )
+        return 2
 
     stdout = stdout or sys.stdout
     stdin = stdin or sys.stdin.buffer
@@ -427,9 +433,12 @@ def run(
         old_termios = None
         if os.isatty(stdin_fd):
             try:
+                import termios
+                import tty
+
                 old_termios = termios.tcgetattr(stdin_fd)
                 tty.setraw(stdin_fd)
-            except termios.error:
+            except (ImportError, OSError, ValueError):
                 old_termios = None
         stdout.write("\x1b[?1049h\x1b[?25l")  # alt screen, hide cursor
         # Draw the tasks loaded above straight away. Later frames are drawn on
@@ -478,8 +487,10 @@ def run(
             stdout.flush()
             if old_termios is not None:
                 try:
+                    import termios
+
                     termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_termios)
-                except termios.error:
+                except (ImportError, OSError, ValueError):
                     pass
         return exit_code
     finally:

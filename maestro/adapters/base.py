@@ -49,6 +49,34 @@ _GROUP_POLL_S = 0.05
 _LEADER_WAIT_S = 5.0
 
 
+def _split_template(command: str) -> list[str]:
+    """Split a command template into words.
+
+    POSIX shells treat backslashes as escapes, so ``shlex.split`` in its
+    default mode mangles Windows paths (``C:\\Users\\x`` becomes
+    ``C:Usersx``). A template naming a Windows drive path therefore splits
+    in non-POSIX mode (backslashes literal, quotes kept attached and then
+    stripped). Everything else splits with POSIX shell rules, whatever the
+    host OS: most templates, including ``sh -c '…'`` scripts, are written
+    in POSIX shell quoting, and ``maestro demo`` registers Windows paths
+    on any platform that runs it.
+    """
+    if re.search(r"[A-Za-z]:[\\/]", command):
+        return [
+            word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in ('"', "'") else word
+            for word in shlex.split(command, posix=False)
+        ]
+    return shlex.split(command)
+
+
+def _spawn_kwargs() -> dict[str, Any]:
+    """Detached-process kwargs: a new session on POSIX, a new process group
+    on Windows (which rejects ``start_new_session``)."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+    return {"start_new_session": True}
+
+
 def capture_login_env(timeout_s: float | None = None) -> dict[str, str]:
     """Snapshot the user's login-shell environment (profile exports applied).
 
@@ -188,7 +216,7 @@ class BaseAdapter:
             # Split the template the same way build_command does, so a quoted
             # executable path that contains spaces is found as one word.
             try:
-                words = shlex.split(self.spec.command)
+                words = _split_template(self.spec.command)
             except ValueError:
                 return None  # unbalanced quotes: no executable can be named
             return words[0] if words else None
@@ -299,7 +327,7 @@ class BaseAdapter:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                start_new_session=True,
+                **_spawn_kwargs(),
                 env=worker_environment(task_id),
             )
         except (OSError, ValueError) as exc:
@@ -541,7 +569,7 @@ class BaseAdapter:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                start_new_session=True,
+                **_spawn_kwargs(),
                 env=worker_environment(task_id),
             )
         except (OSError, ValueError) as exc:
@@ -847,7 +875,12 @@ def stop_task_agents(task_ids: list[str]) -> int:
 
 
 def _group_alive(process: subprocess.Popen) -> bool:
-    """True while the agent's process group exists and may be signalled."""
+    """True while the agent's process group exists and may be signalled.
+
+    On Windows there are no process groups (``os.killpg`` does not exist);
+    the "group" is the agent process itself."""
+    if os.name == "nt":
+        return process.poll() is None
     if getattr(process, "_maestro_group_gone", False):
         return False
     try:
@@ -860,6 +893,17 @@ def _group_alive(process: subprocess.Popen) -> bool:
 
 def _signal_group(process: subprocess.Popen, sig: int) -> None:
     if not _group_alive(process):
+        return
+    if os.name == "nt":
+        # No signals on Windows: SIGTERM -> terminate, anything stronger
+        # (SIGKILL, which does not exist there) -> kill.
+        try:
+            if sig == signal.SIGTERM:
+                process.terminate()
+            else:
+                process.kill()
+        except OSError:
+            pass
         return
     try:
         os.killpg(process.pid, sig)

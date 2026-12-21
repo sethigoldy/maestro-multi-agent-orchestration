@@ -299,6 +299,40 @@ def run_doctor(workspace: str | Path | None = None) -> dict[str, Any]:
     return report
 
 
+def apply_fixes(report: dict[str, Any]) -> list[str]:
+    """Repair the fixable problems in a :func:`run_doctor` report.
+
+    Read-only ``doctor`` stays read-only; this is only called for
+    ``doctor --fix``. It starts the daemon when one was expected but is not
+    reachable, and registers discovered agent CLIs that are not registered
+    yet. Anything else (bad configuration, unwritable state) is left for a
+    human, and the returned actions say so. Failures are reported as action
+    strings, never raised, so a half-fixed environment still prints a report.
+    """
+    from . import daemonctl
+    from .agents import AgentRegistry
+    from .core import maestro_user_dir
+
+    actions: list[str] = []
+    daemon = report.get("daemon") or {}
+    if not daemon.get("reachable"):
+        try:
+            info = daemonctl.start()
+            actions.append(f"started the daemon at {info.url}" if info.url else "started the daemon")
+        except Exception as exc:
+            actions.append(f"could not start the daemon: {exc}")
+    try:
+        registered = [entry for entry in AgentRegistry(maestro_user_dir()).register_discovered()
+                      if entry.get("action") == "registered"]
+        if registered:
+            actions.append("registered discovered agents: " + ", ".join(str(e.get("name")) for e in registered))
+        elif not any(entry.get("found") for entry in report.get("agents") or []):
+            actions.append("no agent CLIs found on PATH (install Codex, Claude Code, Cursor or another supported agent, then rerun 'maestro doctor --fix' -- or try 'maestro demo')")
+    except Exception as exc:
+        actions.append(f"could not register discovered agents: {exc}")
+    return actions
+
+
 def format_doctor(report: dict[str, Any]) -> str:
     """Render the doctor report as a human-readable terminal document."""
     lines: list[str] = ["Maestro doctor", "-" * 40, ""]
