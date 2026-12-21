@@ -284,14 +284,19 @@ def owner_lock_holder(state_dir: Path) -> int | None:
     except OSError:
         return None
     try:
-        # Read the recorded pid from offset 1, past the locked byte 0:
-        # on Windows a byte-range lock makes the locked byte unreadable
-        # from another handle, so probing the lock first would lose it.
-        try:
-            os.lseek(fd, 1, os.SEEK_SET)
-            recorded = int(os.read(fd, 32).decode("ascii").strip())
-        except (OSError, ValueError):
-            recorded = 0
+        # Read the recorded pid, trying offset 0 first and offset 1 as a
+        # fallback: holders that write past the locked byte (the Windows
+        # form, where a byte-range lock makes byte 0 unreadable from
+        # another handle) leave a NUL at offset 0, and older holders write
+        # the pid at offset 0.
+        recorded = 0
+        for offset in (0, 1):
+            try:
+                os.lseek(fd, offset, os.SEEK_SET)
+                recorded = int(os.read(fd, 32).decode("ascii").strip())
+                break
+            except (OSError, ValueError):
+                continue
         if try_exclusive(fd):
             return None  # nobody held it; closing the descriptor releases it again
         return recorded
@@ -583,7 +588,7 @@ def _detached_kwargs() -> dict[str, Any]:
     caller redirecting its stdio to ``daemon.log``).
     """
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
     return {"start_new_session": True}
 
 

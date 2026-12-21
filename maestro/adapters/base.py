@@ -73,7 +73,9 @@ def _spawn_kwargs() -> dict[str, Any]:
     """Detached-process kwargs: a new session on POSIX, a new process group
     on Windows (which rejects ``start_new_session``)."""
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
+        # The constant only exists on Windows; getattr keeps this testable
+        # (and safe) when os.name is patched on POSIX hosts.
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
     return {"start_new_session": True}
 
 
