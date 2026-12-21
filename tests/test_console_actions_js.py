@@ -17,13 +17,17 @@ def _run(script: str) -> str:
     if node is None:
         pytest.skip("node not available; console JS not tested")
     prelude = 'globalThis.sessionStorage = { store: {}, getItem(k) { return this.store[k] ?? null; }, setItem(k, v) { this.store[k] = v; } };\n'
-    result = subprocess.run([node, "--input-type=module", "-e", prelude + script], capture_output=True, text=True, timeout=30)
+    # encoding="utf-8": the default locale codec (cp1252 on Windows) mangles
+    # the em dashes and arrows the JS emits.
+    result = subprocess.run([node, "--input-type=module", "-e", prelude + script], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert result.returncode == 0, result.stderr
     return result.stdout
 
 
 def _import(name: str) -> str:
-    return json.dumps(str(LIB / name))
+    # ESM import() needs a file:// URL on Windows; a bare C:\ path is
+    # rejected with ERR_UNSUPPORTED_ESM_URL_SCHEME.
+    return json.dumps((LIB / name).resolve().as_uri())
 
 
 def test_rpc_posts_json_rpc_with_the_token_and_returns_the_result():

@@ -517,14 +517,128 @@ def _cmd_task_rename_branch(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    from .doctor import format_doctor, run_doctor
+    from .doctor import apply_fixes, format_doctor, run_doctor
 
     workspace = _workspace(getattr(args, "workspace", None))
     if getattr(args, "project", None):
         workspace = _project(args.project)
     report = run_doctor(workspace=workspace)
+    if getattr(args, "fix", False):
+        fixes = apply_fixes(report)
+        report = run_doctor(workspace=workspace)
+        if args.as_json:
+            print(json.dumps({"fixes": fixes, "report": report}, indent=2))
+        else:
+            print("Doctor --fix:")
+            for fix in fixes:
+                print(f"  - {fix}")
+            if not fixes:
+                print("  - nothing to fix")
+            print()
+            print(format_doctor(report))
+        return 0 if report.get("ok") else 1
     print(json.dumps(report, indent=2) if args.as_json else format_doctor(report))
     return 0 if report.get("ok") else 1
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    """``maestro run "<request>"``: delegate with the least possible friction.
+
+    Starts the daemon if needed, derives a title from the request, and picks
+    an installed agent when no --target/--mode is given -- instead of
+    silently delegating to ``codex`` whether or not it exists. Everything
+    else is exactly :func:`_cmd_delegate`.
+    """
+    from .onboard import derive_title, ensure_daemon, pick_agent
+
+    prompt = " ".join(part for part in (args.prompt or []) if part.strip())
+    if not prompt:
+        raise ValueError('usage: maestro run "what should the agent do?" [--target AGENT | --mode NAME]')
+    if not args.no_start_daemon:
+        ensure_daemon()
+    target = args.target
+    if target is None and args.mode is None:
+        target = pick_agent(AgentRegistry(maestro_user_dir()))
+        if target is None:
+            raise ValueError(
+                "no agent is registered yet. Install a coding agent (Codex, Claude Code, Cursor, ...) "
+                "and run 'maestro quickstart', or see it work without one: 'maestro demo'"
+            )
+    delegate_args = argparse.Namespace(
+        file=None, title=args.title or derive_title(prompt), request=prompt,
+        target=target, mode=args.mode, fallback=list(args.fallback), branch=None,
+        agent_may_commit=False, design_file=None, context=[], context_file=[],
+        skill=[], no_wait=args.no_wait, workspace=getattr(args, "workspace", None),
+        project=getattr(args, "project", None),
+    )
+    return _cmd_delegate(delegate_args)
+
+
+def _cmd_quickstart(args: argparse.Namespace) -> int:
+    """One command from a fresh install to a working Maestro.
+
+    Non-interactive on purpose (automation and scripts run it too): it
+    starts the daemon, registers discovered agents, installs the global
+    skill for detected agents, and prints the next three commands. It never
+    overwrites existing registrations or skill configuration.
+    """
+    from .doctor import run_doctor
+    from .onboard import ensure_daemon
+
+    workspace = _workspace(getattr(args, "workspace", None))
+    if getattr(args, "project", None):
+        workspace = _project(args.project)
+    report = run_doctor(workspace=workspace)
+    if not report.get("ok"):
+        print("quickstart stopped: fix the blocking problems first (maestro doctor shows them):")
+        for problem in report.get("problems") or []:
+            print(f"  - {problem}")
+        return 1
+    try:
+        url, _token = ensure_daemon()
+    except ValueError as exc:
+        print(f"maestro: {exc}", file=sys.stderr)
+        return 1
+    registered = AgentRegistry(maestro_user_dir()).register_discovered()
+    new_agents = [entry.get("name") for entry in registered if entry.get("action") == "registered"]
+    skill_note = "skipped (--skip-skill)"
+    if not args.skip_skill:
+        try:
+            from .integrations import SkillManager
+
+            results = SkillManager().install()
+            installed = [r.display_name for r in results if r.ok and r.action != "not-detected"]
+            skill_note = f"installed for {len(installed)} agent(s)" if installed else "no detected agent to install for"
+        except Exception as exc:  # skill setup must never block the first run
+            skill_note = f"skipped ({exc})"
+    print("Maestro is ready.")
+    print(f"  daemon: {url}")
+    print(f"  agents: {', '.join(new_agents) if new_agents else 'none newly registered'} "
+          f"({sum(1 for e in report.get('agents', []) if e.get('found'))} found on PATH)")
+    print(f"  skill:  {skill_note}")
+    print()
+    print("Try it:")
+    print('  maestro run "Add a health-check endpoint"')
+    print("  maestro demo            # offline, no real agent needed")
+    print("  maestro dashboard       # or open the web console")
+    return 0
+
+
+def _cmd_open(args: argparse.Namespace) -> int:
+    """Open the web console in the default browser, starting the daemon if needed."""
+    import webbrowser
+
+    from .onboard import ensure_daemon
+
+    try:
+        url, _token = ensure_daemon()
+    except ValueError as exc:
+        print(f"maestro: {exc}", file=sys.stderr)
+        return 1
+    print(url)
+    if not args.no_browser:
+        webbrowser.open(url)
+    return 0
 
 
 def _format_daemon_info(info, started_verb: str) -> str:
@@ -773,7 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="maestro", description="Multi-agent orchestration broker with durable user-level task state")
     p.add_argument("--version", action="version", version=VERSION)
     _add_target_args(p)
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")  # not required: bare `maestro` prints friendly help (see main)
 
     task = sub.add_parser("task", help="Inspect and manage tasks")
     task_sub = task.add_subparsers(dest="task_cmd")
@@ -850,6 +964,26 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--no-wait", action="store_true", help="Return immediately after enqueueing")
     _add_target_args(d)
 
+    run = sub.add_parser("run", help="Hand one task to an agent in one line (starts the daemon, picks an installed agent)")
+    run.add_argument("prompt", nargs="*", help="What the agent should do, e.g. 'Add a health-check endpoint'")
+    run.add_argument("--title", default=None, help="Task title (default: first line of the request)")
+    run.add_argument("--target", default=None, help="Agent to use (default: an installed registered agent)")
+    run.add_argument("--mode", default=None, help="Work-mode preset from config [modes]")
+    run.add_argument("--fallback", action="append", default=[], help="Fallback agent (repeatable)")
+    run.add_argument("--no-wait", action="store_true", help="Return immediately after enqueueing")
+    run.add_argument("--no-start-daemon", action="store_true", help="Fail instead of starting the daemon if it is not running")
+    _add_target_args(run)
+
+    demo = sub.add_parser("demo", help="See Maestro work end-to-end with fake agents (offline, no real agent needed)")
+    demo.add_argument("--keep", action="store_true", help="Keep the temporary workspace and state instead of deleting them")
+
+    qs = sub.add_parser("quickstart", help="Set up Maestro in one command: daemon, discovered agents, global skill")
+    qs.add_argument("--skip-skill", action="store_true", help="Do not install the global maestro-driven-development skill")
+    _add_target_args(qs)
+
+    opener = sub.add_parser("open", help="Open the web console in your browser (starts the daemon if needed)")
+    opener.add_argument("--no-browser", action="store_true", help="Just print the console URL")
+
     gc = sub.add_parser("gc", help="Delete terminal tasks older than the TTL (manual; never runs automatically)")
     gc.add_argument("--days", type=int, default=90, help="TTL in days (default 90)")
     gc.add_argument("--dry-run", action="store_true", help="List what would be deleted")
@@ -869,6 +1003,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Diagnose whether this environment can run Maestro (state, daemon, git, agents, workspace)")
     doctor.add_argument("--json", action="store_true", dest="as_json", help="Machine-readable JSON report")
+    doctor.add_argument("--fix", action="store_true", help="Repair fixable problems (start the daemon, register discovered agents), then re-report")
     _add_target_args(doctor)
 
     s = sub.add_parser("status", help="Show task status")
@@ -929,13 +1064,42 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Receipts and status lines use ✓/✗/—; a Windows console defaults to
+    # cp1252, which cannot encode them and crashed `maestro task receipt`
+    # (and the demo's final receipt) with UnicodeEncodeError.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    if not raw_argv or raw_argv[0] == "help":
+        from .onboard import friendly_help_text
+
+        print(friendly_help_text())
+        return 0
     parser = build_parser()
-    args = parser.parse_args(_normalize_argv(argv if argv is not None else sys.argv[1:]))
+    args = parser.parse_args(_normalize_argv(raw_argv))
     if args.cmd == "task" and args.task_cmd is None:
         commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
         commands.choices["task"].print_help()
         return 2
     try:
+        if args.cmd is None:  # only global flags (e.g. --workspace) were given
+            from .onboard import friendly_help_text
+
+            print(friendly_help_text())
+            return 0
+        if args.cmd == "run":
+            return _cmd_run(args)
+        if args.cmd == "demo":
+            from .onboard import run_demo
+
+            return run_demo(keep=args.keep)
+        if args.cmd == "quickstart":
+            return _cmd_quickstart(args)
+        if args.cmd == "open":
+            return _cmd_open(args)
         if args.cmd == "delegate":
             return _cmd_delegate(args)
         if args.cmd == "gc":

@@ -40,7 +40,7 @@ maestro --version
 You will see:
 
 ```text
-0.17.0
+0.18.0
 ```
 
 If you do not see a version number, your virtual environment is not active —

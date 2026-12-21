@@ -16,6 +16,12 @@ def _node() -> str | None:
     return shutil.which("node")
 
 
+def _file_url(path: Path) -> str:
+    # ESM import() needs a file:// URL on Windows; a bare C:\ path is
+    # rejected with ERR_UNSUPPORTED_ESM_URL_SCHEME.
+    return path.resolve().as_uri()
+
+
 def test_normalize_task_maps_a2a_shape():
     node = _node()
     if node is None:
@@ -23,7 +29,7 @@ def test_normalize_task_maps_a2a_shape():
 
         pytest.skip("node not available; JS normalizer not tested")
     script = f"""
-import {{ normalizeTask }} from {json.dumps(str(EVENTS_JS))};
+import {{ normalizeTask }} from {json.dumps(_file_url(EVENTS_JS))};
 const record = {{
   kind: "task",
   id: "task-1",
@@ -91,7 +97,7 @@ def test_web_dist_is_in_sync_with_source():
     js = bundle.read_text(encoding="utf-8")
     # Each marker comes from the current web/src (DetailPane receipt panel,
     # events.loadReceipt). If one is missing, the bundle predates a source edit.
-    for marker in ("VERIFIED", "Final verification: ", "Final: ", "/receipt"):
+    for marker in ("VERIFIED", "Final verification: ", "Final: ", "/receipt", "tasks/delegate", "New task"):
         assert marker in js, (
             f"stale bundle: {marker!r} (from web/src) not found in "
             "maestro/web_dist/console.js; run `node web/build.mjs`"
@@ -106,7 +112,7 @@ def test_auth_module_token_flow():
         pytest.skip("node not available; JS auth module not tested")
     auth_js = REPO_ROOT / "web" / "src" / "lib" / "auth.js"
     script = f"""
-import {{ initToken, authHeaders, withToken }} from {json.dumps(str(auth_js))};
+import {{ initToken, authHeaders, withToken }} from {json.dumps(_file_url(auth_js))};
 // minimal DOM stand-ins
 globalThis.sessionStorage = new Map();
 sessionStorage.getItem = (k) => (sessionStorage.has(k) ? sessionStorage.get(k) : null);
@@ -152,13 +158,43 @@ globalThis.EventSource = class {{
   constructor(url) {{ this.url = url; }}
   addEventListener(type, fn) {{ listeners[type] = fn; }}
 }};
-const {{ connectEvents }} = await import({json.dumps(str(EVENTS_JS))});
+const {{ connectEvents }} = await import({json.dumps(_file_url(EVENTS_JS))});
 const seen = [];
 connectEvents({{ branch: (taskId, data) => seen.push([taskId, data.branch]) }});
 const assert = (cond, msg) => {{ if (!cond) throw new Error(msg); }};
 assert(typeof listeners.branch === "function", "no listener for branch events");
 listeners.branch({{ data: JSON.stringify({{ task_id: "task-1", type: "branch", data: {{ old_branch: "maestro/task-1", branch: "feat/x" }} }}) }});
 assert(seen.length === 1 && seen[0][0] === "task-1" && seen[0][1] === "feat/x", JSON.stringify(seen));
+console.log("ok");
+"""
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0 and "ok" in result.stdout, result.stderr
+
+
+def test_newtask_helpers_build_handoff():
+    """The new-task form's pure helpers: title derivation and handoff shape."""
+    node = _node()
+    if node is None:
+        import pytest
+
+        pytest.skip("node not available; JS newtask helpers not tested")
+    newtask_js = REPO_ROOT / "web" / "src" / "lib" / "newtask.js"
+    script = f"""
+import {{ deriveTitle, buildHandoff }} from {json.dumps(_file_url(newtask_js))};
+const assert = (cond, msg) => {{ if (!cond) throw new Error(msg); }};
+assert(deriveTitle("") === "Untitled task", "empty");
+assert(deriveTitle("  Fix   the  bug" + String.fromCharCode(10) + "second line") === "Fix the bug", "first line collapsed");
+assert(deriveTitle("x".repeat(72)) === "x".repeat(72), "boundary");
+const long = deriveTitle("word ".repeat(30));
+assert(long.length <= 72 && long.endsWith("..."), "truncated");
+const noAgent = buildHandoff({{ request: "  Add a health-check endpoint  ", title: "", agent: "" }});
+assert(noAgent.handoff.title === "Add a health-check endpoint" && noAgent.handoff.request === "Add a health-check endpoint", "derived title");
+assert(!("routing" in noAgent), "no routing when no agent chosen");
+const explicit = buildHandoff({{ request: "Do it", title: "T", agent: "codex" }});
+assert(explicit.routing.target_agent === "codex" && explicit.routing.explicit_target === true, "explicit agent");
 console.log("ok");
 """
     result = subprocess.run(

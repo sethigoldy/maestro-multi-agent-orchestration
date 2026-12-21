@@ -14,11 +14,16 @@ import os
 import select
 import signal
 import sys
-import termios
 import threading
-import tty
 import urllib.error
 import urllib.request
+
+try:
+    import termios
+    import tty
+except ImportError:  # Windows: no termios/tty; run() refuses before touching them
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 from typing import Any, Callable
 
 TRANSCRIPT_TAIL = 12
@@ -388,6 +393,14 @@ def run(
     if not is_tty():
         print("maestro dashboard needs an interactive terminal (tty)", file=sys.stderr)
         return 2
+    if os.name == "nt":
+        # select() on file descriptors and termios raw mode are POSIX-only;
+        # the web console is the Windows dashboard.
+        print(
+            f"maestro dashboard needs a POSIX terminal; on Windows open the web console at {url} instead",
+            file=sys.stderr,
+        )
+        return 2
 
     stdout = stdout or sys.stdout
     stdin = stdin or sys.stdin.buffer
@@ -425,11 +438,11 @@ def run(
         # Put the terminal in raw mode: canonical (line-buffered) input would
         # swallow single keystrokes, and ECHO would paint them over the frame.
         old_termios = None
-        if os.isatty(stdin_fd):
+        if os.isatty(stdin_fd) and termios is not None and tty is not None:
             try:
                 old_termios = termios.tcgetattr(stdin_fd)
                 tty.setraw(stdin_fd)
-            except termios.error:
+            except (ImportError, OSError, ValueError, AttributeError):
                 old_termios = None
         stdout.write("\x1b[?1049h\x1b[?25l")  # alt screen, hide cursor
         # Draw the tasks loaded above straight away. Later frames are drawn on
@@ -476,10 +489,10 @@ def run(
             done.set()
             stdout.write("\x1b[?25h\x1b[?1049l")  # show cursor, leave alt screen
             stdout.flush()
-            if old_termios is not None:
+            if old_termios is not None and termios is not None:
                 try:
                     termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_termios)
-                except termios.error:
+                except (ImportError, OSError, ValueError, AttributeError):
                     pass
         return exit_code
     finally:

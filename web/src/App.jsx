@@ -6,6 +6,7 @@ import { rpc } from "./lib/rpc.js";
 import { needsYou } from "./lib/actions.js";
 import DetailPane from "./components/DetailPane.jsx";
 import NeedsYou from "./components/NeedsYou.jsx";
+import NewTaskForm from "./components/NewTaskForm.jsx";
 import SystemView from "./components/SystemView.jsx";
 
 const TRANSCRIPT_CAP = 2000;
@@ -73,6 +74,7 @@ export default function App() {
   const [filters, setFilters] = useState(() => readSetting("maestro_filters", {}));
   const [notify, setNotify] = useState(() => readSetting("maestro_notify", false));
   const [showSystem, setShowSystem] = useState(false);
+  const [showNewTask, setShowNewTask] = useState(false);
   // The latest state and settings, for the event handlers set up once below.
   const latest = useRef({ state, notify });
   latest.current = { state, notify };
@@ -163,6 +165,13 @@ export default function App() {
           </span>
         ))}
         <button
+          onClick={() => setShowNewTask(!showNewTask)}
+          title="Start a new task with a coding agent"
+          style={{ font: "inherit", fontSize: 12, padding: "2px 8px", borderRadius: 10, background: "transparent", cursor: "pointer", border: `1px solid ${showNewTask ? "var(--accent)" : "var(--border)"}`, color: showNewTask ? "var(--text)" : "var(--dim)" }}
+        >
+          + new task
+        </button>
+        <button
           onClick={() => setShowSystem(!showSystem)}
           title="The daemon, its agents, budget spend and each workspace's config"
           style={{ font: "inherit", fontSize: 12, padding: "2px 8px", borderRadius: 10, background: "transparent", cursor: "pointer", border: `1px solid ${showSystem ? "var(--accent)" : "var(--border)"}`, color: showSystem ? "var(--text)" : "var(--dim)" }}
@@ -181,6 +190,19 @@ export default function App() {
           style={{ ...styles.dot, background: state.live ? "var(--ok)" : "var(--err)" }}
         />
       </header>
+      {showNewTask && (
+        <NewTaskForm
+          agents={agents.agents}
+          discovered={agents.discovered}
+          workspaces={workspaces}
+          onClose={() => setShowNewTask(false)}
+          onCreated={(taskId) => {
+            setShowNewTask(false);
+            setShowSystem(false);
+            dispatch({ type: "select", taskId });
+          }}
+        />
+      )}
       <NeedsYou
         tasks={waiting}
         agents={agents.agents}

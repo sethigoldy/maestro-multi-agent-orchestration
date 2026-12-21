@@ -1,6 +1,7 @@
 {
   "name": "maestro-console",
   "private": true,
+  "type": "module",
   "version": "0.9.0",
   "description": "Maestro web console (React, no build step at runtime)",
   "scripts": {

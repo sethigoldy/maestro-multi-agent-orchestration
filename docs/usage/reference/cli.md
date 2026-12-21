@@ -1,7 +1,7 @@
 # CLI reference
 
 Complete description of the `maestro` and `maestro-daemon` commands. The CLI is
-version 0.17.0; verify with `maestro --version`.
+version 0.18.0; verify with `maestro --version`.
 
 ## Global options
 
@@ -114,6 +114,58 @@ inside `custom_instructions` of `~/.openhands/agent_settings.json`.
 | `status` | JSON array per agent: `kind`, `display_name`, `mechanism`, `path`, `binary`, `detected` (CLI on PATH), `installed`. Codex also reports `legacy_installed`, which is true when an old block is still in `~/.codex/instructions.md`. For agents whose instructions live in one markdown file, an `error` key appears when that file exists but cannot be read, for example because it is not valid UTF-8 text; `installed` is then false because Maestro cannot tell whether its block is there |
 | `install` | Installs the skill for every **detected** agent by default. `--agent NAME` targets one agent (adapter kind, binary name, or display name; installed even if not yet detected). `--all` installs for every supported agent regardless of detection. Updates are delete-then-reinstall: the existing skill is removed before the new one is written, so stale files from a previous Maestro version never survive |
 | `uninstall` | Removes the skill from every agent where it is installed, or one `--agent NAME`. User-written content around a managed block is preserved; files that only ever contained the managed block are removed. An instructions file that cannot be read or is not valid UTF-8 is never rewritten: `install` and `uninstall` report an error for that agent and leave the file as it is, and the other agents are handled normally |
+
+## run
+
+```text
+maestro run "<request>" [--title T] [--target A | --mode NAME] [--fallback A …]
+                        [--no-wait] [--no-start-daemon] [--workspace DIR | --project DIR]
+```
+
+The one-line way to delegate. Starts the daemon if it is not running (unless
+`--no-start-daemon` is given or `MAESTRO_DAEMON_URL` names an explicit
+daemon), derives the title from the first line of the request (override with
+`--title`), and, when neither `--target` nor `--mode` is given, picks a
+registered agent that is actually installed instead of silently delegating to
+`codex`. If no agent is registered, it exits 2 with a pointer to
+`maestro quickstart` and `maestro demo`. Everything else is exactly
+`maestro delegate` with that title and request.
+
+## demo
+
+```text
+maestro demo [--keep]
+```
+
+Runs the flagship loop once, offline, in an isolated temporary state
+directory: two deterministic fake agents (an implementer and a verifier
+that fails its first pass, forcing one fix bounce), a work-mode delegation,
+and the durable receipt. No real agent CLI and no network are needed, and
+`~/.maestro` is never touched. `--keep` leaves the temporary workspace and
+state in place and prints their path. Exits 2 when git is not on `PATH`.
+
+## quickstart
+
+```text
+maestro quickstart [--skip-skill] [--workspace DIR | --project DIR]
+```
+
+One non-interactive command from a fresh install to a working Maestro:
+checks the environment with `doctor` (stops with exit 1 if a blocking problem
+is found), starts the daemon, registers discovered agent CLIs, installs the
+global `maestro-driven-development` skill for detected agents (unless
+`--skip-skill`), and prints the next three commands. Skill installation
+never blocks setup. Existing registrations and skill configuration are
+never overwritten.
+
+## open
+
+```text
+maestro open [--no-browser]
+```
+
+Starts the daemon if needed and opens the web console in the default
+browser. `--no-browser` just prints the console URL.
 
 ## delegate
 
@@ -305,8 +357,16 @@ before you run `maestro gc`.
 ## doctor
 
 ```text
-maestro doctor [--workspace DIR | --project DIR] [--json]
+maestro doctor [--workspace DIR | --project DIR] [--json] [--fix]
 ```
+
+`--fix` first applies the repairs that are safe to automate — starting the
+daemon when one was expected but is not reachable, and registering
+discovered agent CLIs that are not registered yet — then re-runs the report
+and prints what it did (with `--json`, as `{"fixes": […], "report": …}`).
+Configuration errors, an unwritable state directory, and missing agent
+CLIs are left for a human; a failed repair is reported as an action string
+instead of raising, so a half-fixed environment still prints a report.
 
 Diagnoses whether this environment can run Maestro. Fast, deterministic, and
 strictly read-only: it never modifies the environment, installs anything, or

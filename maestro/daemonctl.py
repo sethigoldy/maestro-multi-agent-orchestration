@@ -34,7 +34,6 @@ Design notes:
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import http.client
 import json
 import os
@@ -180,18 +179,69 @@ def open_lock(path: Path) -> int:
     return os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
 
 
+try:  # fcntl does not exist on Windows; the helpers below fall back to
+    # msvcrt byte-range locking there, and degrade to no locking (never a
+    # crash) when neither module is available.
+    import fcntl
+except ImportError:  # pragma: no cover - Windows only
+    fcntl = None  # type: ignore[assignment]
+
+
+def _lock_exclusive_nonblocking(fd: int) -> bool:
+    """Take an exclusive lock on ``fd`` without waiting; False when held."""
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+    if os.name == "nt":
+        try:
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except (OSError, ImportError, ValueError):
+            return False
+        return True
+    return True  # no locking available here: do not crash, do not pretend
+
+
+def _lock_shared(fd: int) -> None:
+    """Hold a shared lock on ``fd``, waiting while another process holds it exclusively."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    # msvcrt has no shared lock. The users-lock's exclusive probe above has
+    # already established whether this process is alone, and the owner lock
+    # (exclusive, via _lock_exclusive_nonblocking) is what actually guards
+    # ownership, so a no-op here only weakens the alone-detection window
+    # between the probe and the HTTP start -- it never grants two owners.
+    return None
+
+
+def _unlock(fd: int) -> None:
+    """Release a lock taken by :func:`_lock_exclusive_nonblocking`/:func:`_lock_shared`."""
+    if fcntl is not None:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    elif os.name == "nt":
+        try:
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LOCK_UNLCK if hasattr(msvcrt, "LOCK_UNLCK") else msvcrt.LK_UNLCK, 1)
+        except (OSError, ImportError, ValueError, AttributeError):
+            pass
+
+
 def try_exclusive(fd: int) -> bool:
     """Take an exclusive lock on ``fd`` without waiting; False when someone else holds it."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
+    return _lock_exclusive_nonblocking(fd)
 
 
 def hold_shared(fd: int) -> None:
     """Hold a shared lock on ``fd``, waiting while another process holds it exclusively."""
-    fcntl.flock(fd, fcntl.LOCK_SH)
+    _lock_shared(fd)
 
 
 def acquire_owner_lock(state_dir: Path, wait_s: float = OWNER_LOCK_WAIT_S) -> int | None:
@@ -209,7 +259,12 @@ def acquire_owner_lock(state_dir: Path, wait_s: float = OWNER_LOCK_WAIT_S) -> in
             return None
         time.sleep(0.05)
     os.ftruncate(fd, 0)
-    os.pwrite(fd, f"{os.getpid()}\n".encode("ascii"), 0)
+    # os.pwrite does not exist on Windows; seek+write is the portable form.
+    # The pid is recorded at offset 1, not 0: on Windows the byte-range lock
+    # taken at offset 0 makes that byte unreadable from another handle, so
+    # keeping the pid one byte past the lock keeps it readable while held.
+    os.lseek(fd, 1, os.SEEK_SET)
+    os.write(fd, f"{os.getpid()}\n".encode("ascii"))
     return fd
 
 
@@ -229,12 +284,22 @@ def owner_lock_holder(state_dir: Path) -> int | None:
     except OSError:
         return None
     try:
+        # Read the recorded pid, trying offset 0 first and offset 1 as a
+        # fallback: holders that write past the locked byte (the Windows
+        # form, where a byte-range lock makes byte 0 unreadable from
+        # another handle) leave a NUL at offset 0, and older holders write
+        # the pid at offset 0.
+        recorded = 0
+        for offset in (0, 1):
+            try:
+                os.lseek(fd, offset, os.SEEK_SET)
+                recorded = int(os.read(fd, 32).decode("ascii").strip())
+                break
+            except (OSError, ValueError):
+                continue
         if try_exclusive(fd):
             return None  # nobody held it; closing the descriptor releases it again
-        try:
-            return int(os.pread(fd, 32, 0).decode("ascii").strip())
-        except ValueError:
-            return 0
+        return recorded
     finally:
         os.close(fd)
 
@@ -503,18 +568,28 @@ def _start_lock(state_dir: Path, wait_s: float = LOCK_WAIT_S) -> Iterator[None]:
     try:
         deadline = time.monotonic() + wait_s
         while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _lock_exclusive_nonblocking(fd):
                 break
-            except (BlockingIOError, OSError):
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"could not acquire daemon start lock within {wait_s}s") from None
-                time.sleep(0.1)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"could not acquire daemon start lock within {wait_s}s")
+            time.sleep(0.1)
         yield
     finally:
-        with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        _unlock(fd)
         os.close(fd)
+
+
+def _detached_kwargs() -> dict[str, Any]:
+    """Popen kwargs that detach the daemon from the starting shell's session.
+
+    POSIX: a new session, so the daemon survives the shell that started it.
+    Windows has no sessions and rejects ``start_new_session``; a new process
+    group is the closest equivalent (the daemon is still detached by the
+    caller redirecting its stdio to ``daemon.log``).
+    """
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
+    return {"start_new_session": True}
 
 
 def _spawn_command(state_dir: Path, port: int) -> list[str]:
@@ -559,7 +634,7 @@ def start(
                 stderr=subprocess.STDOUT,
                 cwd=str(base),
                 env=env,
-                start_new_session=True,
+                **_detached_kwargs(),
             )
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"failed to launch the maestro daemon: {exc}") from exc
@@ -595,6 +670,17 @@ def _tail(path: Path, lines: int = 15) -> str:
 
 def _terminate(process: subprocess.Popen, grace_s: float) -> None:
     """SIGTERM a process (and its session), escalating to SIGKILL after the grace."""
+    if os.name == "nt":  # no process groups / signals on Windows
+        with contextlib.suppress(OSError):
+            process.terminate()
+        try:
+            process.wait(timeout=grace_s)
+            return
+        except subprocess.SubprocessError:
+            pass
+        with contextlib.suppress(OSError):
+            process.kill()
+        return
     try:
         os.killpg(os.getpgid(process.pid), signal.SIGTERM)
     except (OSError, ProcessLookupError):
@@ -690,7 +776,9 @@ def stop(state_dir: Path | None = None, *, grace_s: float | None = None) -> Daem
                 ),
             )
         try:
-            os.kill(pid, signal.SIGKILL)
+            # signal.SIGKILL does not exist on Windows; a second SIGTERM
+            # (terminate) is the strongest signal Windows processes get.
+            os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         except (OSError, ProcessLookupError):
             pass
         with contextlib.suppress(OSError):

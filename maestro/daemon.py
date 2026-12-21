@@ -115,7 +115,7 @@ def _run_verification_command(command: list[str], cwd: Path, timeout_s: int | No
     try:
         process = subprocess.Popen(
             command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", start_new_session=True,
+            text=True, encoding="utf-8", errors="replace", **daemonctl._detached_kwargs(),
         )
     except (OSError, ValueError) as exc:  # command not launchable: treat as a failed verification
         return _VerificationRun(127, "", f"verification command could not be launched: {exc}")

@@ -38,6 +38,11 @@ MCP_TOOLS = (
 
 CLI_COMMANDS = (
     "maestro-daemon",
+    "run",
+    "demo",
+    "quickstart",
+    "open",
+    "doctor",
     "delegate",
     "task list",
     "task status",

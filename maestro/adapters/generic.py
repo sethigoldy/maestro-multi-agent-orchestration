@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..agents import AgentSpec
-from .base import AdapterPreflight, BaseAdapter
+from .base import AdapterPreflight, BaseAdapter, _split_template
 
 #: The placeholders a generic command template may use.
 _PLACEHOLDER_RE = re.compile(r"\{(prompt|workspace|task_id)\}")
@@ -118,7 +118,7 @@ class GenericAdapter(BaseAdapter):
         """
         assert self.spec is not None and self.spec.command
         try:
-            words = shlex.split(self.spec.command)
+            words = _split_template(self.spec.command)
         except ValueError as exc:
             raise ValueError(f"Agent {self.spec.name!r} has an invalid command template ({exc}): {self.spec.command!r}") from exc
         values = {"workspace": str(workspace), "task_id": task_id}

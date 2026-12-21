@@ -6,6 +6,17 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-21
+
+### Added
+
+- **First-run experience: `maestro demo`, `maestro run`, `maestro quickstart`, `maestro open`.** A bare `maestro` now prints a short "get going" guide instead of the full subcommand wall. `maestro demo` runs the flagship loop offline — two deterministic fake agents, an implement → verify → fix bounce, and the durable receipt — in an isolated state directory, with no agent CLI and no network. `maestro run "..."` delegates in one line: it starts the daemon if needed, derives the title from the request, and picks a registered agent that is actually installed instead of silently delegating to `codex`. `maestro quickstart` goes from a fresh install to a working setup in one non-interactive command (daemon, discovered agents, global skill), and `maestro open` opens the web console. `maestro doctor --fix` repairs what is safe to automate — starting the daemon and registering discovered agents — then re-reports.
+- **"New task" form in the web console.** A header button opens a form (request, title, workspace, agent/mode) that delegates through the daemon's `tasks/delegate` JSON-RPC method, so the console can start work, not just watch it.
+
+### Fixed
+
+- **Windows support.** The daemon's owner lock, start lock and shutdown now use `msvcrt` byte-range locking where `fcntl` does not exist; the daemon pid is recorded past the locked byte so `maestro daemon status` can confirm a running daemon. Generic agent command templates split `C:\Users\...` paths correctly instead of mangling backslashes. Detached processes use a new process group on Windows instead of `start_new_session`, verification and agent signalling no longer reference `os.killpg`/`SIGKILL` there, and the dashboard reports that the web console is the Windows dashboard instead of crashing on `termios`. The CLI now emits UTF-8 on Windows consoles, so receipts with `✓` no longer crash with `UnicodeEncodeError`.
+
 ## [0.17.0] — 2026-09-25
 
 ### Added

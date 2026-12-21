@@ -19,6 +19,26 @@ is produced by the run itself ([storyboard](docs/demo-v0.10.md),
 
 ![Maestro v0.10 demo: doctor, work-mode delegation, verify-fix bounce, durable receipt](docs/assets/demo-v0.10.gif)
 
+## Try it in 30 seconds
+
+No agent installed yet? Watch the whole loop — implement, verify, fix bounce,
+durable receipt — with deterministic fake agents, fully offline:
+
+```bash
+maestro demo
+```
+
+Then set everything up in one command (daemon, discovered agents, global
+skill) and hand off your first real task:
+
+```bash
+maestro quickstart
+maestro run "Add a health-check endpoint"
+```
+
+Not sure what's healthy? `maestro doctor` diagnoses it — `maestro doctor --fix`
+repairs what it safely can.
+
 ## Zero-configuration installation
 
 One command installs Maestro, wires up your coding agents, and starts the
@@ -317,14 +337,14 @@ python3.11 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
 python -m pip install -U pip
 python -m pip install .            # or: python -m pip install -e . for development
-maestro --version                  # → 0.17.0
+maestro --version                  # → 0.18.0
 ```
 
 > **Note on the name:** `maestro` is already taken on PyPI by an unrelated
 > project (a VLM fine-tuning library). This package is **not published to
 > PyPI**; install it from this repository (as above), from a release artifact
 > attached to a [GitHub Release](https://github.com/sethigoldy/maestro-multi-agent-orchestration/releases)
-> (`pip install maestro-0.17.0-py3-none-any.whl`), or from a locally built wheel
+> (`pip install maestro-0.18.0-py3-none-any.whl`), or from a locally built wheel
 > (`python -m build`). The CLI command stays `maestro`.
 
 ### 2. Check your environment

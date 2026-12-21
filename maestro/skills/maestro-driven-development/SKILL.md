@@ -313,10 +313,15 @@ maestro task rename-branch <task-id> <name>     # rename the task's branch in gi
 ### Top-level commands
 
 ```text
+maestro run "<request>"               # one-line delegation: starts the daemon if needed,
+                                      # derives the title, picks an installed agent
+maestro demo [--keep]                 # offline end-to-end loop with fake agents (no agent needed)
+maestro quickstart [--skip-skill]     # daemon + discovered agents + global skill, in one command
+maestro open [--no-browser]           # open the web console in the browser
 maestro status <task-id>              # alias of `task status`
 maestro list                          # alias of `task list`
 maestro config                        # effective config JSON: codex defaults, [defaults], modes, context
-maestro doctor                        # diagnose state dir, daemon, git, agents, workspace
+maestro doctor [--json] [--fix]       # diagnose state dir, daemon, git, agents, workspace
 maestro budgets                       # budget caps (MAESTRO_BUDGET_*_USD) and current spend
 maestro gc                            # delete terminal tasks older than the TTL (manual only)
 maestro dashboard                     # terminal SSE dashboard (no polling)
